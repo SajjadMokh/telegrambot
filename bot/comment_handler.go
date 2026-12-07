@@ -3,6 +3,7 @@ package bot
 import (
 	"database/sql"
 	"log"
+	"strconv"
 	"strings"
 
 	"BOT/service"
@@ -536,7 +537,7 @@ func saveComment(
 
 // ============================================================
 // Remove Inline Keyboard
-// ============================================================
+
 
 func removeInlineKeyboard(
 	bot *tgbotapi.BotAPI,
@@ -565,7 +566,6 @@ func removeInlineKeyboard(
 // ============================================================
 // Show Teacher Comments
 // ============================================================
-
 
 func HandleShowComments(
 	bot *tgbotapi.BotAPI,

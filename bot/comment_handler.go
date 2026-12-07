@@ -1,3 +1,4 @@
+
 package bot
 
 import (
@@ -5,14 +6,18 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"BOT/middleware"
 	"BOT/service"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
+// ============================================================
 // Comment State
-
+// ============================================================
 
 type CommentState struct {
 	TeacherID   int64
@@ -21,7 +26,75 @@ type CommentState struct {
 	Step        int
 }
 
-var commentStates = make(map[int64]*CommentState)
+var (
+	commentStates   = make(map[int64]*CommentState)
+	commentStatesMu sync.Mutex
+)
+
+// Shared Rate Limiter
+var botRateLimiter = middleware.NewRateLimiter()
+
+// ============================================================
+// Comment State Helpers
+// ============================================================
+
+func setCommentState(userID int64, state *CommentState) {
+	commentStatesMu.Lock()
+	defer commentStatesMu.Unlock()
+
+	commentStates[userID] = state
+}
+
+func getCommentState(userID int64) (*CommentState, bool) {
+	commentStatesMu.Lock()
+	defer commentStatesMu.Unlock()
+
+	state, exists := commentStates[userID]
+	if !exists {
+		return nil, false
+	}
+
+	// Return a copy to prevent concurrent modification.
+	stateCopy := *state
+
+	return &stateCopy, true
+}
+
+func updateCommentState(userID int64, text string, step int) bool {
+	commentStatesMu.Lock()
+	defer commentStatesMu.Unlock()
+
+	state, exists := commentStates[userID]
+	if !exists {
+		return false
+	}
+
+	state.Text = text
+	state.Step = step
+
+	return true
+}
+
+func updateCommentAnonymous(userID int64, isAnonymous bool) bool {
+	commentStatesMu.Lock()
+	defer commentStatesMu.Unlock()
+
+	state, exists := commentStates[userID]
+	if !exists {
+		return false
+	}
+
+	state.IsAnonymous = isAnonymous
+
+	return true
+}
+
+func deleteCommentState(userID int64) {
+	commentStatesMu.Lock()
+	defer commentStatesMu.Unlock()
+
+	delete(commentStates, userID)
+}
 
 // ============================================================
 // Handle Comment Callback
@@ -32,54 +105,32 @@ func HandleCommentCallback(
 	callback *tgbotapi.CallbackQuery,
 	db *sql.DB,
 ) {
-	if callback == nil || callback.Message == nil {
+	if callback == nil || callback.Message == nil || callback.From == nil {
 		return
 	}
 
 	userID := callback.From.ID
 	chatID := callback.Message.Chat.ID
 	data := callback.Data
+
 	// ========================================================
 	// Start Comment Directly
 	// ========================================================
 
 	if strings.HasPrefix(data, "comment_start_") {
 
-		teacherID, err := parseID(
-			data,
-			"comment_start_",
-		)
-
+		teacherID, err := parseID(data, "comment_start_")
 		if err != nil {
-			log.Println(
-				"Invalid teacher ID:",
-				err,
-			)
+			log.Println("Invalid teacher ID:", err)
 			return
 		}
 
-		// ====================================================
-		// Create Comment State
-		// ====================================================
-
-		commentStates[userID] = &CommentState{
+		setCommentState(userID, &CommentState{
 			TeacherID: teacherID,
 			Step:      1,
-		}
+		})
 
-		// ====================================================
-		// Remove Old Keyboard
-		// ====================================================
-
-		removeInlineKeyboard(
-			bot,
-			chatID,
-			callback.Message.MessageID,
-		)
-
-		// ====================================================
-		// Ask Comment Text
-		// ====================================================
+		removeInlineKeyboard(bot, chatID, callback.Message.MessageID)
 
 		sendMessage(
 			bot,
@@ -96,34 +147,18 @@ func HandleCommentCallback(
 
 	if strings.HasPrefix(data, "comment_yes_") {
 
-		teacherID, err := parseID(
-			data,
-			"comment_yes_",
-		)
-
+		teacherID, err := parseID(data, "comment_yes_")
 		if err != nil {
 			log.Println("Invalid teacher ID:", err)
 			return
 		}
 
-		// ====================================================
-		// Remove Question Keyboard
-		// ====================================================
+		removeInlineKeyboard(bot, chatID, callback.Message.MessageID)
 
-		removeInlineKeyboard(
-			bot,
-			chatID,
-			callback.Message.MessageID,
-		)
-
-		// ====================================================
-		// Create Comment State
-		// ====================================================
-
-		commentStates[userID] = &CommentState{
+		setCommentState(userID, &CommentState{
 			TeacherID: teacherID,
 			Step:      1,
-		}
+		})
 
 		sendMessage(
 			bot,
@@ -140,38 +175,17 @@ func HandleCommentCallback(
 
 	if strings.HasPrefix(data, "comment_no_") {
 
-		teacherID, err := parseID(
-			data,
-			"comment_no_",
-		)
-
+		teacherID, err := parseID(data, "comment_no_")
 		if err != nil {
 			log.Println("Invalid teacher ID:", err)
 			return
 		}
 
-		// فقط برای اینکه Callback مربوط به
-		// یک استاد معتبر باشد.
 		_ = teacherID
 
-		// ====================================================
-		// Remove Question Keyboard
-		// ====================================================
+		removeInlineKeyboard(bot, chatID, callback.Message.MessageID)
 
-		removeInlineKeyboard(
-			bot,
-			chatID,
-			callback.Message.MessageID,
-		)
-
-		// ====================================================
-		// Clear State
-		// ====================================================
-
-		delete(
-			commentStates,
-			userID,
-		)
+		deleteCommentState(userID)
 
 		sendMessage(
 			bot,
@@ -188,67 +202,33 @@ func HandleCommentCallback(
 
 	if strings.HasPrefix(data, "comment_anonymous_") {
 
-		teacherID, err := parseID(
-			data,
-			"comment_anonymous_",
-		)
-
+		teacherID, err := parseID(data, "comment_anonymous_")
 		if err != nil {
 			log.Println("Invalid teacher ID:", err)
 			return
 		}
 
-		state, exists := commentStates[userID]
-
+		state, exists := getCommentState(userID)
 		if !exists {
-			log.Println(
-				"Comment state not found for user:",
-				userID,
-			)
+			log.Println("Comment state not found for user:", userID)
 			return
 		}
-
-		// ====================================================
-		// Validate Teacher
-		// ====================================================
 
 		if state.TeacherID != teacherID {
-			log.Println(
-				"Teacher ID mismatch in anonymous comment",
-			)
+			log.Println("Teacher ID mismatch in anonymous comment")
 			return
 		}
-
-		// ====================================================
-		// Validate State
-		// ====================================================
 
 		if state.Step != 2 || state.Text == "" {
-			log.Println(
-				"Comment text is not ready",
-			)
+			log.Println("Comment text is not ready")
 			return
 		}
 
-		// ====================================================
-		// Remove Identity Keyboard
-		// ====================================================
-
-		removeInlineKeyboard(
-			bot,
-			chatID,
-			callback.Message.MessageID,
-		)
-
-		// ====================================================
-		// Set Anonymous
-		// ====================================================
+		if !updateCommentAnonymous(userID, true) {
+			return
+		}
 
 		state.IsAnonymous = true
-
-		// ====================================================
-		// Save Comment
-		// ====================================================
 
 		err = saveComment(
 			bot,
@@ -260,10 +240,11 @@ func HandleCommentCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Save anonymous comment error:",
-				err,
-			)
+			log.Println("Save anonymous comment error:", err)
+		}
+
+		if err == nil {
+			removeInlineKeyboard(bot, chatID, callback.Message.MessageID)
 		}
 
 		return
@@ -275,67 +256,33 @@ func HandleCommentCallback(
 
 	if strings.HasPrefix(data, "comment_public_") {
 
-		teacherID, err := parseID(
-			data,
-			"comment_public_",
-		)
-
+		teacherID, err := parseID(data, "comment_public_")
 		if err != nil {
 			log.Println("Invalid teacher ID:", err)
 			return
 		}
 
-		state, exists := commentStates[userID]
-
+		state, exists := getCommentState(userID)
 		if !exists {
-			log.Println(
-				"Comment state not found for user:",
-				userID,
-			)
+			log.Println("Comment state not found for user:", userID)
 			return
 		}
-
-		// ====================================================
-		// Validate Teacher
-		// ====================================================
 
 		if state.TeacherID != teacherID {
-			log.Println(
-				"Teacher ID mismatch in public comment",
-			)
+			log.Println("Teacher ID mismatch in public comment")
 			return
 		}
-
-		// ====================================================
-		// Validate State
-		// ====================================================
 
 		if state.Step != 2 || state.Text == "" {
-			log.Println(
-				"Comment text is not ready",
-			)
+			log.Println("Comment text is not ready")
 			return
 		}
 
-		// ====================================================
-		// Remove Identity Keyboard
-		// ====================================================
-
-		removeInlineKeyboard(
-			bot,
-			chatID,
-			callback.Message.MessageID,
-		)
-
-		// ====================================================
-		// Set Public
-		// ====================================================
+		if !updateCommentAnonymous(userID, false) {
+			return
+		}
 
 		state.IsAnonymous = false
-
-		// ====================================================
-		// Save Comment
-		// ====================================================
 
 		err = saveComment(
 			bot,
@@ -347,10 +294,11 @@ func HandleCommentCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Save public comment error:",
-				err,
-			)
+			log.Println("Save public comment error:", err)
+		}
+
+		if err == nil {
+			removeInlineKeyboard(bot, chatID, callback.Message.MessageID)
 		}
 
 		return
@@ -373,9 +321,12 @@ func HandleCommentMessage(
 
 	userID := message.From.ID
 
-	state, exists := commentStates[userID]
-
+	state, exists := getCommentState(userID)
 	if !exists {
+		return false
+	}
+
+	if state.Step != 1 {
 		return false
 	}
 
@@ -383,16 +334,9 @@ func HandleCommentMessage(
 	// Step 1: Get Comment Text
 	// ========================================================
 
-	if state.Step != 1 {
-		return false
-	}
-
-	text := strings.TrimSpace(
-		message.Text,
-	)
+	text := strings.TrimSpace(message.Text)
 
 	if text == "" {
-
 		sendMessage(
 			bot,
 			message.Chat.ID,
@@ -405,6 +349,10 @@ func HandleCommentMessage(
 	// ========================================================
 	// Save Text
 	// ========================================================
+
+	if !updateCommentState(userID, text, 2) {
+		return false
+	}
 
 	state.Text = text
 	state.Step = 2
@@ -419,16 +367,10 @@ func HandleCommentMessage(
 			"حالا انتخاب کن نظرت با چه حالتی ثبت بشه:",
 	)
 
-	msg.ReplyMarkup = commentIdentityKeyboard(
-		state.TeacherID,
-	)
+	msg.ReplyMarkup = commentIdentityKeyboard(state.TeacherID)
 
 	if _, err := bot.Send(msg); err != nil {
-
-		log.Println(
-			"Send comment identity keyboard error:",
-			err,
-		)
+		log.Println("Send comment identity keyboard error:", err)
 	}
 
 	return true
@@ -447,6 +389,24 @@ func saveComment(
 	username string,
 ) error {
 
+	if state == nil {
+		return nil
+	}
+
+	// ========================================================
+	// Rate Limit
+	// ========================================================
+
+	allowed, retryAfter := botRateLimiter.Allow(
+		telegramUserID,
+		middleware.ActionSubmitComment,
+	)
+
+	if !allowed {
+		sendRateLimitMessage(bot, chatID, retryAfter)
+		return nil
+	}
+
 	// ========================================================
 	// Get / Create User
 	// ========================================================
@@ -459,11 +419,7 @@ func saveComment(
 	)
 
 	if err != nil {
-
-		log.Println(
-			"Get or create user error:",
-			err,
-		)
+		log.Println("Get or create user error:", err)
 
 		sendMessage(
 			bot,
@@ -488,11 +444,7 @@ func saveComment(
 	)
 
 	if err != nil {
-
-		log.Println(
-			"Add comment error:",
-			err,
-		)
+		log.Println("Add comment error:", err)
 
 		sendMessage(
 			bot,
@@ -518,25 +470,14 @@ func saveComment(
 	// Clear State
 	// ========================================================
 
-	delete(
-		commentStates,
-		telegramUserID,
-	)
+	deleteCommentState(telegramUserID)
 
 	return nil
 }
 
 // ============================================================
-// Comment Question Keyboard
-// ============================================================
-
-// ============================================================
-// Comment Identity Keyboard
-// ============================================================
-
-// ============================================================
 // Remove Inline Keyboard
-
+// ============================================================
 
 func removeInlineKeyboard(
 	bot *tgbotapi.BotAPI,
@@ -551,16 +492,9 @@ func removeInlineKeyboard(
 	)
 
 	if _, err := bot.Send(edit); err != nil {
-		log.Println(
-			"Remove inline keyboard error:",
-			err,
-		)
+		log.Println("Remove inline keyboard error:", err)
 	}
 }
-
-// ============================================================
-// Show Teacher Comments
-// ============================================================
 
 // ============================================================
 // Show Teacher Comments
@@ -572,7 +506,25 @@ func HandleShowComments(
 	db *sql.DB,
 ) {
 
-	if callback == nil || callback.Message == nil {
+	if callback == nil || callback.Message == nil || callback.From == nil {
+		return
+	}
+
+	// ========================================================
+	// Rate Limit
+	// ========================================================
+
+	allowed, retryAfter := botRateLimiter.Allow(
+		callback.From.ID,
+		middleware.ActionViewComments,
+	)
+
+	if !allowed {
+		sendRateLimitMessage(
+			bot,
+			callback.Message.Chat.ID,
+			retryAfter,
+		)
 		return
 	}
 
@@ -683,9 +635,7 @@ func HandleShowComments(
 			text.WriteString("━━━━━━━━━━━━━━\n")
 
 			if comment.IsAnonymous {
-
 				text.WriteString("👤 ناشناس\n\n")
-
 			} else {
 
 				username := strings.TrimSpace(comment.Username)
@@ -697,8 +647,6 @@ func HandleShowComments(
 				}
 			}
 
-			// محدود کردن طول هر نظر برای جلوگیری از
-			// عبور پیام تلگرام از محدودیت طول مجاز
 			commentText := []rune(comment.Text)
 
 			if len(commentText) > 300 {
@@ -728,7 +676,6 @@ func HandleShowComments(
 	// ========================================================
 
 	var rows [][]tgbotapi.InlineKeyboardButton
-
 	var buttons []tgbotapi.InlineKeyboardButton
 
 	if page > 1 {
@@ -778,14 +725,31 @@ func HandleShowComments(
 		return
 	}
 
-	msg := tgbotapi.NewMessage(
-		chatID,
-		text.String(),
-	)
-
+	msg := tgbotapi.NewMessage(chatID, text.String())
 	msg.ReplyMarkup = keyboard
 
 	if _, err := bot.Send(msg); err != nil {
 		log.Println("Send comments page error:", err)
 	}
+}
+
+// ============================================================
+// Rate Limit Message
+// ============================================================
+
+func sendRateLimitMessage(
+	bot *tgbotapi.BotAPI,
+	chatID int64,
+	retryAfter time.Duration,
+) {
+	seconds := int(
+		(retryAfter + time.Second - 1) / time.Second,
+	)
+
+	sendMessage(
+		bot,
+		chatID,
+		"⏳ تعداد درخواست‌هات بیش از حد مجازه.\n"+
+			"لطفاً "+strconv.Itoa(seconds)+" ثانیه دیگه دوباره تلاش کن.",
+	)
 }

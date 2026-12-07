@@ -1,6 +1,8 @@
+
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -13,6 +15,32 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/joho/godotenv"
 )
+
+const (
+	workerCount = 10
+	queueSize   = 200
+)
+
+func startWorkerPool(
+	workerCount int,
+	queue <-chan tgbotapi.Update,
+	botAPI *tgbotapi.BotAPI,
+	db *sql.DB,
+) {
+	for i := 0; i < workerCount; i++ {
+		go func(workerID int) {
+			log.Printf("Worker %d started", workerID)
+
+			for update := range queue {
+				bot.HandleUpdate(
+					botAPI,
+					update,
+					db,
+				)
+			}
+		}(i + 1)
+	}
+}
 
 func main() {
 
@@ -67,6 +95,25 @@ func main() {
 	log.Println("Bot started:", tgBot.Self.UserName)
 
 	// =============================
+	// Worker Pool
+	// =============================
+
+	updateQueue := make(chan tgbotapi.Update, queueSize)
+
+	startWorkerPool(
+		workerCount,
+		updateQueue,
+		tgBot,
+		db,
+	)
+
+	log.Printf(
+		"Worker pool started: %d workers, queue size: %d",
+		workerCount,
+		queueSize,
+	)
+
+	// =============================
 	// Render URL
 	// =============================
 
@@ -108,25 +155,31 @@ func main() {
 
 	http.HandleFunc("/telegram", func(w http.ResponseWriter, r *http.Request) {
 
-		var update tgbotapi.Update
-
-		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
-
-			log.Println("Decode error:", err)
-
-			w.WriteHeader(http.StatusBadRequest)
-
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
-		// ارسال Database به Handler
-		go bot.HandleUpdate(
-			tgBot,
-			update,
-			db,
-		)
+		var update tgbotapi.Update
 
-		w.WriteHeader(http.StatusOK)
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+			log.Println("Decode error:", err)
+			http.Error(w, "Invalid update", http.StatusBadRequest)
+			return
+		}
+
+		select {
+		case updateQueue <- update:
+			w.WriteHeader(http.StatusOK)
+
+		default:
+			log.Println("Update queue is full")
+			http.Error(
+				w,
+				"Server is busy",
+				http.StatusServiceUnavailable,
+			)
+		}
 	})
 
 	// =============================

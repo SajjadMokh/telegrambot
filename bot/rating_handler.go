@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"BOT/middleware"
 	"BOT/service"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -70,6 +71,23 @@ func HandleRatingCallback(
 	// ========================================================
 
 	if strings.HasPrefix(data, "rating_") {
+		// ====================================================
+		// Rating Rate Limit
+		// ====================================================
+
+		allowed, retryAfter := botRateLimiter.Allow(
+			userID,
+			middleware.ActionSubmitRating,
+		)
+
+		if !allowed {
+			sendRateLimitMessage(
+				bot,
+				chatID,
+				retryAfter,
+			)
+			return
+		}
 		parts := strings.Split(
 			data,
 			"_",
@@ -224,4 +242,3 @@ func HandleRatingCallback(
 // ============================================================
 // Rating Keyboard
 // ============================================================
-

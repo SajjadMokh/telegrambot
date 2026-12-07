@@ -5,7 +5,9 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 
+	"BOT/middleware"
 	"BOT/service"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -26,6 +28,49 @@ type AddTeacherState struct {
 var teacherStates = make(map[int64]*AddTeacherState)
 
 // ============================================================
+// Per-User Lock
+// ============================================================
+
+type userLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	userLocksMu sync.Mutex
+	userLocks   = make(map[int64]*userLock)
+)
+
+func lockUser(userID int64) func() {
+	userLocksMu.Lock()
+
+	lock, exists := userLocks[userID]
+	if !exists {
+		lock = &userLock{}
+		userLocks[userID] = lock
+	}
+
+	lock.refs++
+
+	userLocksMu.Unlock()
+
+	lock.mu.Lock()
+
+	return func() {
+		lock.mu.Unlock()
+
+		userLocksMu.Lock()
+		defer userLocksMu.Unlock()
+
+		lock.refs--
+
+		if lock.refs == 0 {
+			delete(userLocks, userID)
+		}
+	}
+}
+
+// ============================================================
 // Handle Update
 // ============================================================
 
@@ -34,6 +79,31 @@ func HandleUpdate(
 	update tgbotapi.Update,
 	db *sql.DB,
 ) {
+	var userID int64
+
+	if update.CallbackQuery != nil {
+		if update.CallbackQuery.From == nil {
+			return
+		}
+
+		userID = update.CallbackQuery.From.ID
+
+	} else if update.Message != nil {
+		if update.Message.From == nil {
+			return
+		}
+
+		userID = update.Message.From.ID
+
+	} else {
+		return
+	}
+
+	// فقط یک Update از هر کاربر در هر لحظه پردازش می‌شود.
+	unlock := lockUser(userID)
+	defer unlock()
+
+	// ادامه کد فعلی HandleUpdate بدون تغییر
 
 	// ========================================================
 	// Callback Query
@@ -226,7 +296,7 @@ func HandleUpdate(
 
 	message := update.Message
 
-	userID := message.From.ID
+	userID = message.From.ID
 	chatID := message.Chat.ID
 	text := strings.TrimSpace(message.Text)
 
@@ -237,6 +307,20 @@ func HandleUpdate(
 	switch text {
 
 	case "🏆 بهترین استاد":
+
+		allowed, retryAfter := botRateLimiter.Allow(
+			userID,
+			middleware.ActionTopTeachers,
+		)
+
+		if !allowed {
+			sendRateLimitMessage(
+				bot,
+				chatID,
+				retryAfter,
+			)
+			return
+		}
 
 		HandleTopTeachersByMessage(
 			bot,
@@ -479,6 +563,28 @@ func HandleUpdate(
 	// ========================================================
 
 	if text == "" {
+		return
+	}
+
+	// ========================================================
+	// Teacher Search
+	// ========================================================
+
+	// ========================================================
+	// Teacher Search Rate Limit
+	// ========================================================
+
+	allowed, retryAfter := botRateLimiter.Allow(
+		userID,
+		middleware.ActionSearch,
+	)
+
+	if !allowed {
+		sendRateLimitMessage(
+			bot,
+			chatID,
+			retryAfter,
+		)
 		return
 	}
 

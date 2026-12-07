@@ -566,6 +566,7 @@ func removeInlineKeyboard(
 // Show Teacher Comments
 // ============================================================
 
+
 func HandleShowComments(
 	bot *tgbotapi.BotAPI,
 	callback *tgbotapi.CallbackQuery,
@@ -579,106 +580,213 @@ func HandleShowComments(
 	chatID := callback.Message.Chat.ID
 	data := callback.Data
 
-	teacherID, err := parseID(
-		data,
-		"comments_",
-	)
+	var teacherID int64
+	page := 1
+	isPageAction := false
 
-	if err != nil {
-		log.Println(
-			"Invalid teacher ID:",
-			err,
-		)
-		return
+	// ========================================================
+	// Parse Callback Data
+	// ========================================================
+
+	if strings.HasPrefix(data, "comments_page_") {
+
+		parts := strings.Split(data, "_")
+
+		if len(parts) != 4 {
+			return
+		}
+
+		var err error
+
+		teacherID, err = strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			log.Println("Invalid teacher ID:", err)
+			return
+		}
+
+		page, err = strconv.Atoi(parts[3])
+		if err != nil || page < 1 {
+			return
+		}
+
+		isPageAction = true
+
+	} else {
+
+		var err error
+
+		teacherID, err = parseID(data, "comments_")
+		if err != nil {
+			log.Println("Invalid teacher ID:", err)
+			return
+		}
 	}
+
+	// ========================================================
+	// Get Comment Count
+	// ========================================================
 
 	commentService := service.NewCommentService(db)
 
+	totalComments, err := commentService.CountTeacherComments(teacherID)
+	if err != nil {
+		log.Println("Count comments error:", err)
+		sendMessage(bot, chatID, "❌ دریافت تعداد نظرات با خطا مواجه شد.")
+		return
+	}
+
+	const pageSize = 10
+
+	totalPages := (totalComments + pageSize - 1) / pageSize
+
+	if totalPages == 0 {
+		totalPages = 1
+	}
+
+	if page > totalPages {
+		page = totalPages
+	}
+
+	offset := (page - 1) * pageSize
+
+	// ========================================================
+	// Get Current Page Comments
+	// ========================================================
+
 	comments, err := commentService.GetTeacherComments(
 		teacherID,
+		pageSize,
+		offset,
 	)
 
 	if err != nil {
-
-		log.Println(
-			"Get teacher comments error:",
-			err,
-		)
-
-		sendMessage(
-			bot,
-			chatID,
-			"❌ دریافت نظرات با خطا مواجه شد.",
-		)
-
+		log.Println("Get teacher comments error:", err)
+		sendMessage(bot, chatID, "❌ دریافت نظرات با خطا مواجه شد.")
 		return
 	}
+
+	// ========================================================
+	// Build Message
+	// ========================================================
+
+	var text strings.Builder
+
+	text.WriteString("💬 نظرات درباره این استاد\n\n")
 
 	if len(comments) == 0 {
 
-		sendMessage(
-			bot,
-			chatID,
-			"💬 هنوز نظری برای این استاد ثبت نشده.",
+		text.WriteString("هنوز نظری برای این استاد ثبت نشده.")
+
+	} else {
+
+		for i, comment := range comments {
+
+			text.WriteString("━━━━━━━━━━━━━━\n")
+
+			if comment.IsAnonymous {
+
+				text.WriteString("👤 ناشناس\n\n")
+
+			} else {
+
+				username := strings.TrimSpace(comment.Username)
+
+				if username != "" {
+					text.WriteString("👤 @" + username + "\n\n")
+				} else {
+					text.WriteString("👤 کاربر تلگرام\n\n")
+				}
+			}
+
+			// محدود کردن طول هر نظر برای جلوگیری از
+			// عبور پیام تلگرام از محدودیت طول مجاز
+			commentText := []rune(comment.Text)
+
+			if len(commentText) > 300 {
+				commentText = commentText[:300]
+				comment.Text = string(commentText) + "..."
+			}
+
+			text.WriteString("📝 " + comment.Text + "\n")
+
+			if i < len(comments)-1 {
+				text.WriteString("\n")
+			}
+		}
+
+		text.WriteString("\n━━━━━━━━━━━━━━")
+	}
+
+	text.WriteString(
+		"\n\n📄 صفحه " +
+			strconv.Itoa(page) +
+			" از " +
+			strconv.Itoa(totalPages),
+	)
+
+	// ========================================================
+	// Pagination Keyboard
+	// ========================================================
+
+	var rows [][]tgbotapi.InlineKeyboardButton
+
+	var buttons []tgbotapi.InlineKeyboardButton
+
+	if page > 1 {
+		buttons = append(
+			buttons,
+			tgbotapi.NewInlineKeyboardButtonData(
+				"⬅️ قبلی",
+				"comments_page_"+strconv.FormatInt(teacherID, 10)+"_"+strconv.Itoa(page-1),
+			),
 		)
+	}
+
+	if page < totalPages {
+		buttons = append(
+			buttons,
+			tgbotapi.NewInlineKeyboardButtonData(
+				"بعدی ➡️",
+				"comments_page_"+strconv.FormatInt(teacherID, 10)+"_"+strconv.Itoa(page+1),
+			),
+		)
+	}
+
+	if len(buttons) > 0 {
+		rows = append(rows, buttons)
+	}
+
+	keyboard := tgbotapi.NewInlineKeyboardMarkup(rows...)
+
+	// ========================================================
+	// Edit Existing Page Or Send First Page
+	// ========================================================
+
+	if isPageAction {
+
+		edit := tgbotapi.NewEditMessageText(
+			chatID,
+			callback.Message.MessageID,
+			text.String(),
+		)
+
+		edit.ReplyMarkup = &keyboard
+
+		if _, err := bot.Send(edit); err != nil {
+			log.Println("Edit comments page error:", err)
+		}
 
 		return
 	}
 
-	// عنوان اصلی فقط یک بار نمایش داده می‌شود
-
-	sendMessage(
-		bot,
+	msg := tgbotapi.NewMessage(
 		chatID,
-		"💬 نظرات درباره این استاد",
+		text.String(),
 	)
 
-	// هر کامنت یک پیام جدا
+	msg.ReplyMarkup = keyboard
 
-	for _, comment := range comments {
-
-		var text strings.Builder
-
-		if comment.IsAnonymous {
-
-			text.WriteString(
-				"👤 ناشناس\n\n",
-			)
-
-		} else {
-
-			username := strings.TrimSpace(
-				comment.Username,
-			)
-
-			if username != "" {
-
-				text.WriteString(
-					"👤 @" +
-						username +
-						"\n\n",
-				)
-
-			} else {
-
-				text.WriteString(
-					"👤 کاربر تلگرام\n\n",
-				)
-
-			}
-		}
-
-		text.WriteString(
-			"📝 " +
-				comment.Text,
-		)
-
-		sendMessage(
-			bot,
-			chatID,
-			text.String(),
-		)
-
+	if _, err := bot.Send(msg); err != nil {
+		log.Println("Send comments page error:", err)
 	}
-
 }

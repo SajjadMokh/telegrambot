@@ -75,6 +75,8 @@ func (s *CommentService) AddComment(
 
 func (s *CommentService) GetTeacherComments(
 	teacherID int64,
+	limit int,
+	offset int,
 ) ([]Comment, error) {
 
 	rows, err := s.DB.Query(
@@ -83,23 +85,25 @@ func (s *CommentService) GetTeacherComments(
 			c.id,
 			c.teacher_id,
 			c.user_id,
-			COALESCE(u.username, ''),
+			CASE
+				WHEN c.is_anonymous THEN ''
+				ELSE COALESCE(u.username, '')
+			END,
 			c.text,
 			c.is_anonymous
 		FROM comments c
-		LEFT JOIN users u
-			ON u.id = c.user_id
+		LEFT JOIN users u ON u.id = c.user_id
 		WHERE c.teacher_id = $1
 		ORDER BY c.id DESC
+		LIMIT $2 OFFSET $3
 		`,
 		teacherID,
+		limit,
+		offset,
 	)
 
 	if err != nil {
-		return nil, fmt.Errorf(
-			"get teacher comments: %w",
-			err,
-		)
+		return nil, fmt.Errorf("get teacher comments: %w", err)
 	}
 
 	defer rows.Close()
@@ -107,7 +111,6 @@ func (s *CommentService) GetTeacherComments(
 	var comments []Comment
 
 	for rows.Next() {
-
 		var comment Comment
 
 		err := rows.Scan(
@@ -120,24 +123,37 @@ func (s *CommentService) GetTeacherComments(
 		)
 
 		if err != nil {
-			return nil, fmt.Errorf(
-				"scan comment: %w",
-				err,
-			)
+			return nil, fmt.Errorf("scan comment: %w", err)
 		}
 
-		comments = append(
-			comments,
-			comment,
-		)
+		comments = append(comments, comment)
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf(
-			"iterate comments: %w",
-			err,
-		)
+		return nil, fmt.Errorf("iterate comments: %w", err)
 	}
 
 	return comments, nil
+}
+
+func (s *CommentService) CountTeacherComments(
+	teacherID int64,
+) (int, error) {
+
+	var count int
+
+	err := s.DB.QueryRow(
+		`
+		SELECT COUNT(*)
+		FROM comments
+		WHERE teacher_id = $1
+		`,
+		teacherID,
+	).Scan(&count)
+
+	if err != nil {
+		return 0, fmt.Errorf("count teacher comments: %w", err)
+	}
+
+	return count, nil
 }

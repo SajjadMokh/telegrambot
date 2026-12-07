@@ -29,7 +29,10 @@ func startWorkerPool(
 ) {
 	for i := 0; i < workerCount; i++ {
 		go func(workerID int) {
-			log.Printf("Worker %d started", workerID)
+			log.Printf(
+				"[WORKER STARTED] WorkerID: %d",
+				workerID,
+			)
 
 			for update := range queue {
 				bot.HandleUpdate(
@@ -49,7 +52,9 @@ func main() {
 	// =============================
 
 	if err := godotenv.Load(); err != nil {
-		log.Println(".env file not found, using environment variables")
+		log.Println(
+			"[CONFIG] .env file not found, using environment variables",
+		)
 	}
 
 	// =============================
@@ -59,7 +64,7 @@ func main() {
 	token := os.Getenv("BOT_TOKEN")
 
 	if token == "" {
-		log.Fatal("BOT_TOKEN missing.")
+		log.Fatal("[CONFIG ERROR] BOT_TOKEN missing")
 	}
 
 	// =============================
@@ -69,18 +74,19 @@ func main() {
 	databaseURL := os.Getenv("DATABASE_URL")
 
 	if databaseURL == "" {
-		log.Fatal("DATABASE_URL missing")
+		log.Fatal("[CONFIG ERROR] DATABASE_URL missing")
 	}
 
 	db, err := database.Connect(databaseURL)
 
 	if err != nil {
-		log.Fatal("Database connection error:", err)
+		log.Fatalf(
+			"[STARTUP ERROR] Database connection failed: %v",
+			err,
+		)
 	}
 
 	defer db.Close()
-
-	log.Println("Database connected successfully")
 
 	// =============================
 	// Telegram Bot
@@ -89,10 +95,16 @@ func main() {
 	tgBot, err := tgbotapi.NewBotAPI(token)
 
 	if err != nil {
-		log.Fatal("Telegram bot initialization error:", err)
+		log.Fatalf(
+			"[STARTUP ERROR] Telegram bot initialization failed: %v",
+			err,
+		)
 	}
 
-	log.Println("Bot started:", tgBot.Self.UserName)
+	log.Printf(
+		"[BOT STARTED] BotUsername: @%s",
+		tgBot.Self.UserName,
+	)
 
 	// =============================
 	// Worker Pool
@@ -108,7 +120,7 @@ func main() {
 	)
 
 	log.Printf(
-		"Worker pool started: %d workers, queue size: %d",
+		"[WORKER POOL STARTED] Workers: %d | QueueSize: %d",
 		workerCount,
 		queueSize,
 	)
@@ -120,7 +132,7 @@ func main() {
 	domain := os.Getenv("RENDER_EXTERNAL_URL")
 
 	if domain == "" {
-		log.Fatal("RENDER_EXTERNAL_URL missing")
+		log.Fatal("[CONFIG ERROR] RENDER_EXTERNAL_URL missing")
 	}
 
 	webhookURL := strings.TrimRight(domain, "/") + "/telegram"
@@ -132,22 +144,41 @@ func main() {
 	webhook, err := tgbotapi.NewWebhook(webhookURL)
 
 	if err != nil {
-		log.Fatal("Create webhook error:", err)
+		log.Fatalf(
+			"[WEBHOOK ERROR] Failed to create webhook: %v",
+			err,
+		)
 	}
 
 	_, err = tgBot.Request(webhook)
 
 	if err != nil {
-		log.Fatal("Set webhook error:", err)
+		log.Fatalf(
+			"[WEBHOOK ERROR] Failed to set webhook: %v",
+			err,
+		)
 	}
 
 	info, err := tgBot.GetWebhookInfo()
 
 	if err != nil {
-		log.Fatal("Get webhook info error:", err)
+		log.Fatalf(
+			"[WEBHOOK ERROR] Failed to get webhook info: %v",
+			err,
+		)
 	}
 
-	log.Println("Webhook:", info.URL)
+	log.Printf(
+		"[WEBHOOK SET] URL: %s",
+		info.URL,
+	)
+
+	if info.LastErrorMessage != "" {
+		log.Printf(
+			"[WEBHOOK WARNING] LastError: %s",
+			info.LastErrorMessage,
+		)
+	}
 
 	// =============================
 	// Telegram Update Endpoint
@@ -156,15 +187,27 @@ func main() {
 	http.HandleFunc("/telegram", func(w http.ResponseWriter, r *http.Request) {
 
 		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			http.Error(
+				w,
+				"Method not allowed",
+				http.StatusMethodNotAllowed,
+			)
 			return
 		}
 
 		var update tgbotapi.Update
 
 		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
-			log.Println("Decode error:", err)
-			http.Error(w, "Invalid update", http.StatusBadRequest)
+			log.Printf(
+				"[WEBHOOK ERROR] Failed to decode update: %v",
+				err,
+			)
+
+			http.Error(
+				w,
+				"Invalid update",
+				http.StatusBadRequest,
+			)
 			return
 		}
 
@@ -173,7 +216,11 @@ func main() {
 			w.WriteHeader(http.StatusOK)
 
 		default:
-			log.Println("Update queue is full")
+			log.Printf(
+				"[QUEUE WARNING] Update queue is full | QueueSize: %d",
+				queueSize,
+			)
+
 			http.Error(
 				w,
 				"Server is busy",
@@ -205,9 +252,15 @@ func main() {
 		port = "8080"
 	}
 
-	log.Println("Listening on port:", port)
+	log.Printf(
+		"[HTTP SERVER STARTING] Port: %s",
+		port,
+	)
 
 	if err := http.ListenAndServe(":"+port, nil); err != nil {
-		log.Fatal(err)
+		log.Fatalf(
+			"[HTTP SERVER ERROR] Server stopped: %v",
+			err,
+		)
 	}
 }

@@ -1,3 +1,4 @@
+
 package bot
 
 import (
@@ -40,8 +41,9 @@ func HandleRatingCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Invalid teacher ID:",
+			log.Printf(
+				"[RATING ERROR] Invalid teacher ID | TelegramID: %d | Error: %v",
+				userID,
 				err,
 			)
 			return
@@ -57,8 +59,10 @@ func HandleRatingCallback(
 		)
 
 		if _, err := bot.Send(msg); err != nil {
-			log.Println(
-				"Send rating keyboard error:",
+			log.Printf(
+				"[RATING ERROR] Failed to send rating keyboard | TelegramID: %d | TeacherID: %d | Error: %v",
+				userID,
+				teacherID,
 				err,
 			)
 		}
@@ -71,6 +75,7 @@ func HandleRatingCallback(
 	// ========================================================
 
 	if strings.HasPrefix(data, "rating_") {
+
 		// ====================================================
 		// Rating Rate Limit
 		// ====================================================
@@ -88,17 +93,18 @@ func HandleRatingCallback(
 			)
 			return
 		}
+
 		parts := strings.Split(
 			data,
 			"_",
 		)
 
 		if len(parts) != 3 {
-			log.Println(
-				"Invalid rating callback:",
+			log.Printf(
+				"[RATING ERROR] Invalid rating callback | TelegramID: %d | Data: %s",
+				userID,
 				data,
 			)
-
 			return
 		}
 
@@ -113,11 +119,11 @@ func HandleRatingCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Invalid teacher ID:",
+			log.Printf(
+				"[RATING ERROR] Invalid teacher ID | TelegramID: %d | Error: %v",
+				userID,
 				err,
 			)
-
 			return
 		}
 
@@ -130,20 +136,22 @@ func HandleRatingCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Invalid rating:",
+			log.Printf(
+				"[RATING ERROR] Invalid rating | TelegramID: %d | TeacherID: %d | Error: %v",
+				userID,
+				teacherID,
 				err,
 			)
-
 			return
 		}
 
 		if rating < 1 || rating > 10 {
-			log.Println(
-				"Rating out of range:",
+			log.Printf(
+				"[RATING ERROR] Rating out of range | TelegramID: %d | TeacherID: %d | Rating: %d",
+				userID,
+				teacherID,
 				rating,
 			)
-
 			return
 		}
 
@@ -151,11 +159,7 @@ func HandleRatingCallback(
 		// Telegram Username
 		// ====================================================
 
-		username := ""
-
-		if callback.From.UserName != "" {
-			username = callback.From.UserName
-		}
+		username := callback.From.UserName
 
 		// ====================================================
 		// Rating Service
@@ -175,8 +179,10 @@ func HandleRatingCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Get or create user error:",
+			log.Printf(
+				"[RATING ERROR] GetOrCreateUser failed | TelegramID: %d | Username: @%s | Error: %v",
+				userID,
+				username,
 				err,
 			)
 
@@ -200,8 +206,12 @@ func HandleRatingCallback(
 		)
 
 		if err != nil {
-			log.Println(
-				"Save rating error:",
+			log.Printf(
+				"[RATING ERROR] SaveRating failed | TelegramID: %d | Username: @%s | TeacherID: %d | Rating: %d | Error: %v",
+				userID,
+				username,
+				teacherID,
+				rating,
 				err,
 			)
 
@@ -213,6 +223,40 @@ func HandleRatingCallback(
 
 			return
 		}
+
+		// ====================================================
+		// Get Teacher Name for Logging
+		// ====================================================
+
+		var teacherName string
+
+		err = db.QueryRow(
+			"SELECT first_name || ' ' || last_name FROM teachers WHERE id = $1",
+			teacherID,
+		).Scan(&teacherName)
+
+		if err != nil {
+			teacherName = "Unknown"
+
+			log.Printf(
+				"[RATING WARNING] Could not fetch teacher name | TeacherID: %d | Error: %v",
+				teacherID,
+				err,
+			)
+		}
+
+		// ====================================================
+		// Log Successful Rating
+		// ====================================================
+
+		log.Printf(
+			"[RATING SUBMITTED] TelegramID: %d | Username: @%s | TeacherID: %d | Teacher: %s | Rating: %d/10",
+			userID,
+			username,
+			teacherID,
+			teacherName,
+			rating,
+		)
 
 		// ====================================================
 		// Remove Old Rating Keyboard

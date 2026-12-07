@@ -1,3 +1,4 @@
+
 package bot
 
 import (
@@ -23,8 +24,9 @@ func HandleTopTeachersByMessage(
 
 	if err != nil {
 
-		log.Println(
-			"Get top teachers error:",
+		log.Printf(
+			"[TOP TEACHERS ERROR] Failed to get top teachers | ChatID: %d | Error: %v",
+			chatID,
 			err,
 		)
 
@@ -38,6 +40,11 @@ func HandleTopTeachersByMessage(
 	}
 
 	if len(teachers) == 0 {
+
+		log.Printf(
+			"[TOP TEACHERS EMPTY] No teachers available for ranking | ChatID: %d",
+			chatID,
+		)
 
 		sendMessage(
 			bot,
@@ -86,7 +93,6 @@ func HandleTopTeachersByMessage(
 
 	}
 
-	
 	text +=
 		"ℹ️ نحوه محاسبه رتبه‌بندی:\n\n" +
 			"🏆 رتبه‌بندی بر اساس امتیاز تعدیل‌شده است.\n\n" +
@@ -101,5 +107,9 @@ func HandleTopTeachersByMessage(
 		text,
 	)
 
+	log.Printf(
+		"[TOP TEACHERS SENT] ChatID: %d | TeachersCount: %d",
+		chatID,
+		len(teachers),
+	)
 }
-

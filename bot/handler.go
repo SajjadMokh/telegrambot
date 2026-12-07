@@ -1,3 +1,4 @@
+
 package bot
 
 import (
@@ -102,8 +103,6 @@ func HandleUpdate(
 	// فقط یک Update از هر کاربر در هر لحظه پردازش می‌شود.
 	unlock := lockUser(userID)
 	defer unlock()
-
-	// ادامه کد فعلی HandleUpdate بدون تغییر
 
 	// ========================================================
 	// Callback Query
@@ -248,6 +247,7 @@ func HandleUpdate(
 		// ====================================================
 		// Show Comments
 		// ====================================================
+
 		if strings.HasPrefix(data, "comments_") {
 
 			HandleShowComments(
@@ -361,6 +361,14 @@ func HandleUpdate(
 	if message.IsCommand() &&
 		message.Command() == "start" {
 
+		log.Printf(
+			"[USER START] TelegramID: %d | Username: @%s | FirstName: %s | LastName: %s",
+			message.From.ID,
+			message.From.UserName,
+			message.From.FirstName,
+			message.From.LastName,
+		)
+
 		msg := tgbotapi.NewMessage(
 			chatID,
 			"سلام دانشجوی عزیز 👋\n\n"+
@@ -391,6 +399,12 @@ func HandleUpdate(
 			service.NewTeacherService(db)
 
 		if !teacherService.IsAdmin(userID) {
+
+			log.Printf(
+				"[SECURITY] Unauthorized addteacher attempt | TelegramID: %d | Username: @%s",
+				userID,
+				message.From.UserName,
+			)
 
 			sendMessage(
 				bot,
@@ -533,6 +547,15 @@ func HandleUpdate(
 				return
 			}
 
+			// ثبت موفق افزودن استاد در لاگ
+			log.Printf(
+				"[TEACHER CREATED] AdminTelegramID: %d | Teacher: %s %s | Department: %s",
+				userID,
+				state.FirstName,
+				state.LastName,
+				state.DepartmentName,
+			)
+
 			sendMessage(
 				bot,
 				chatID,
@@ -565,10 +588,6 @@ func HandleUpdate(
 	if text == "" {
 		return
 	}
-
-	// ========================================================
-	// Teacher Search
-	// ========================================================
 
 	// ========================================================
 	// Teacher Search Rate Limit

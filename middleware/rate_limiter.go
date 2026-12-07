@@ -38,7 +38,7 @@ func NewRateLimiter() *RateLimiter {
 		},
 
 		ActionViewComments: {
-			Limit:  10,
+			Limit:  30,
 			Window: time.Minute,
 		},
 
@@ -48,12 +48,12 @@ func NewRateLimiter() *RateLimiter {
 		},
 
 		ActionSubmitComment: {
-			Limit:  3,
+			Limit:  15,
 			Window: time.Hour,
 		},
 
 		ActionSubmitRating: {
-			Limit:  5,
+			Limit:  8,
 			Window: time.Hour,
 		},
 	}

@@ -54,9 +54,7 @@ func getCommentState(userID int64) (*CommentState, bool) {
 		return nil, false
 	}
 
-	// Return a copy to prevent concurrent modification.
 	stateCopy := *state
-
 	return &stateCopy, true
 }
 
@@ -419,7 +417,11 @@ func saveComment(
 	)
 
 	if err != nil {
-		log.Println("Get or create user error:", err)
+		log.Printf(
+			"[COMMENT ERROR] GetOrCreateUser failed | TelegramID: %d | Error: %v",
+			telegramUserID,
+			err,
+		)
 
 		sendMessage(
 			bot,
@@ -444,7 +446,12 @@ func saveComment(
 	)
 
 	if err != nil {
-		log.Println("Add comment error:", err)
+		log.Printf(
+			"[COMMENT ERROR] AddComment failed | TelegramID: %d | TeacherID: %d | Error: %v",
+			telegramUserID,
+			state.TeacherID,
+			err,
+		)
 
 		sendMessage(
 			bot,
@@ -454,6 +461,41 @@ func saveComment(
 
 		return err
 	}
+
+	// ========================================================
+	// Log Successful Comment
+	// ========================================================
+
+	var teacherName string
+
+	err = db.QueryRow(
+		"SELECT first_name || ' ' || last_name FROM teachers WHERE id = $1",
+		state.TeacherID,
+	).Scan(&teacherName)
+
+	if err != nil {
+		teacherName = "Unknown"
+		log.Printf(
+			"[COMMENT WARNING] Could not fetch teacher name | TeacherID: %d | Error: %v",
+			state.TeacherID,
+			err,
+		)
+	}
+
+	identity := "PUBLIC"
+	if state.IsAnonymous {
+		identity = "ANONYMOUS"
+	}
+
+	log.Printf(
+		"[COMMENT CREATED] TelegramID: %d | Username: @%s | TeacherID: %d | Teacher: %s | Identity: %s | Text: %q",
+		telegramUserID,
+		username,
+		state.TeacherID,
+		teacherName,
+		identity,
+		state.Text,
+	)
 
 	// ========================================================
 	// Success
